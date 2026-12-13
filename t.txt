@@ -1,1 +1,97 @@
+<#
+  Groups a Wiz per-resource export (.xlsx or .csv, columns like mask_csv.xlsx) by the findings
+  in Azure_Findings_CheckID_Map.json:  Finding -> Subscription -> Resources.
+  No admin, no Excel, no modules needed.
+  Usage (from the folder with the map json):  ..\Group-WizFindings.ps1 -Report .\mask_csv.xlsx
+         or pass -Map <path to Azure_Findings_CheckID_Map.json>. Output: <report>_grouped.txt (report-ready) + <report>_grouped_raw.txt (with check IDs)
+#>
+param(
+    [Parameter(Mandatory)][string]$Report,
+    [string]$Map = ".\Azure_Findings_CheckID_Map.json",
+    [string]$OutFile = ((Resolve-Path $Report).Path -replace '\.[^.\\]+$', '_grouped.txt')
+)
+$ErrorActionPreference = 'Stop'
 
+function Import-Xlsx([string]$Path) {
+    # Reads the first sheet straight from the xlsx zip (no Excel / ImportExcel required).
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $Path).Path)
+    try {
+        $read = { param($n) $e = $zip.GetEntry($n); if (-not $e) { return $null }
+                  $r = [IO.StreamReader]::new($e.Open()); try { [xml]$r.ReadToEnd() } finally { $r.Dispose() } }
+        $ss = & $read 'xl/sharedStrings.xml'
+        $strings = @(if ($ss) { foreach ($si in $ss.sst.si) { $si.InnerText } })
+        $sheet = & $read 'xl/worksheets/sheet1.xml'
+        $rows = foreach ($row in $sheet.worksheet.sheetData.row) {
+            $vals = @{}
+            foreach ($c in $row.c) {
+                $col = 0; foreach ($ch in ($c.r -replace '\d').ToCharArray()) { $col = $col * 26 + ([int]$ch - 64) }
+                $v = switch ($c.t) { 's' { $strings[[int]$c.v] } 'inlineStr' { $c.is.InnerText } default { $c.v } }
+                $vals[$col - 1] = $v
+            }
+            , $vals
+        }
+        $hdr = $rows[0]
+        foreach ($r in $rows | Select-Object -Skip 1) {
+            $o = [ordered]@{}; foreach ($i in $hdr.Keys) { $o[$hdr[$i]] = $r[$i] }; [pscustomobject]$o
+        }
+    } finally { $zip.Dispose() }
+}
+
+$rows = if ($Report -like '*.xlsx') { Import-Xlsx $Report } else { Import-Csv $Report }
+$checkMap = Get-Content $Map -Raw -Encoding UTF8 | ConvertFrom-Json
+
+# check_id / rule_name -> map finding (ASC checks have no Wiz shortId, so match those by rule name)
+$byId = @{}; $byName = @{}
+foreach ($f in $checkMap.findings) { foreach ($c in $f.checks) { $byId[$c.check_id] = $f; $byName[$c.rule_name] = $f } }
+
+$hits = @{}; $unmatched = [Collections.Generic.List[object]]::new()
+foreach ($r in $rows) {
+    $f = $byId[$r.ConfigurationRuleID]; if (-not $f) { $f = $byName[$r.ConfigurationRuleName] }
+    if (-not $f) { $unmatched.Add($r); continue }
+    if (-not $hits[$f.finding]) { $hits[$f.finding] = [Collections.Generic.List[object]]::new() }
+    $hits[$f.finding].Add($r)
+}
+
+# Groups to print: mapped findings in report order, then each unmapped rule as its own "לא משויך" group
+$groups = @(foreach ($f in $checkMap.findings) {
+    if ($hits[$f.finding]) { [pscustomobject]@{ Title = "ממצא $($f.finding) - $($f.title)"; Rows = $hits[$f.finding] } }
+}) + @(foreach ($g in $unmatched | Group-Object ConfigurationRuleID, ConfigurationRuleName | Sort-Object Name) {
+    $r0 = $g.Group[0]
+    [pscustomobject]@{ Title = "לא משויך - $($r0.ConfigurationRuleID) - $($r0.ConfigurationRuleName)"; Rows = $g.Group }
+})
+
+# 1) Report-ready: paste under the finding's resource-list sentence
+$out = foreach ($g in $groups) {
+    "===== $($g.Title)"
+    'הממצא נמצא במשאבים/האובייקטים הבאים:'
+    foreach ($sub in $g.Rows | Group-Object SubscriptionName | Sort-Object Name) {
+        # strip the "(subscription-guid)" suffix Wiz adds to region names - the subscription is the heading
+        $names = @($sub.Group | ForEach-Object { $_.ObjectName -replace '\s*\([0-9a-f-]{36}\)$' } |
+                   Where-Object { $_ -ne $sub.Name } | Sort-Object -Unique)
+        if ($names.Count) { "מנוי $($sub.Name):"; $names | ForEach-Object { "- $_" } }
+        else { "מנוי $($sub.Name)" }   # subscription-level finding: the subscription itself is the resource
+    }
+    ''
+}
+
+# 2) Raw: same tree with resource type and Wiz check IDs, for traceability
+$raw = foreach ($g in $groups) {
+    "===== $($g.Title)   ($(@($g.Rows | Sort-Object ObjectId -Unique).Count) resources, checks: $(($g.Rows.ConfigurationRuleID | Sort-Object -Unique) -join ', '))"
+    foreach ($sub in $g.Rows | Group-Object SubscriptionName | Sort-Object Name) {
+        "  Subscription: $($sub.Name)"
+        foreach ($res in $sub.Group | Group-Object ObjectName, ObjectType | Sort-Object Name) {
+            "      - $($res.Group[0].ObjectName)  [$($res.Group[0].ObjectType)]  ($(($res.Group.ConfigurationRuleID | Sort-Object -Unique) -join ', '))"
+        }
+    }
+    ''
+}
+
+$RawFile = $OutFile -replace '\.txt$', '_raw.txt'
+$out | Set-Content $OutFile -Encoding UTF8
+$raw | Set-Content $RawFile -Encoding UTF8
+$out
+Write-Host "`nSaved: $OutFile`nSaved: $RawFile" -ForegroundColor Green
+if ($unmatched.Count) {
+    Write-Host "Unmapped checks: $(@($unmatched.ConfigurationRuleID | Sort-Object -Unique).Count) (see 'לא משויך' groups)" -ForegroundColor Yellow
+}
