@@ -1,18 +1,23 @@
-  vba
   Sub RestoreLinks()
-      Dim xl, wb, ws, h, r, last, t, n
+      Dim xl, wb, ws, h, rng, r, last, t, url, i, n
       Set xl = CreateObject("Excel.Application")
-      Set wb = xl.Workbooks.Open("C:\tmp\hyperlinks.xlsx", , True)
+      Set wb = xl.Workbooks.Open("C:\Tmp\hyperlinks.xlsx", , True)
       Set ws = wb.Sheets(1)
       last = ws.Cells(ws.Rows.Count, 3).End(-4162).Row
-      For Each h In ActiveDocument.Hyperlinks
+      For i = ActiveDocument.Hyperlinks.Count To 1 Step -1
+          Set h = ActiveDocument.Hyperlinks(i)
           If h.Address = "" And h.SubAddress = "" Then
-              t = Trim(h.TextToDisplay)
+              Set rng = h.Range
+              t = Trim(rng.Text)
+              url = ""
               For r = 2 To last
-                  If Trim(ws.Cells(r, 3).Value) = t Then
-                      h.Address = ws.Cells(r, 4).Value: n = n + 1: Exit For
-                  End If
+                  If Trim(ws.Cells(r, 3).Value) = t Then url = ws.Cells(r, 4).Value: Exit For
               Next
+              If url <> "" Then
+                  h.Delete
+                  ActiveDocument.Hyperlinks.Add Anchor:=rng, Address:=url
+                  n = n + 1
+              End If
           End If
       Next
       wb.Close False: xl.Quit
