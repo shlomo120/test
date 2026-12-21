@@ -1,25 +1,36 @@
   Sub RestoreLinks()
-      Dim xl, wb, ws, h, rng, r, last, t, url, i, n
+      Dim xl, wb, ws, rng, r, last, t, url, n, missed
       Set xl = CreateObject("Excel.Application")
       Set wb = xl.Workbooks.Open("C:\Tmp\hyperlinks.xlsx", , True)
       Set ws = wb.Sheets(1)
       last = ws.Cells(ws.Rows.Count, 3).End(-4162).Row
-      For i = ActiveDocument.Hyperlinks.Count To 1 Step -1
-          Set h = ActiveDocument.Hyperlinks(i)
-          If h.Address = "" And h.SubAddress = "" Then
-              Set rng = h.Range
-              t = Trim(rng.Text)
-              url = ""
-              For r = 2 To last
-                  If Trim(ws.Cells(r, 3).Value) = t Then url = ws.Cells(r, 4).Value: Exit For
-              Next
-              If url <> "" Then
-                  h.Delete
-                  ActiveDocument.Hyperlinks.Add Anchor:=rng, Address:=url
-                  n = n + 1
-              End If
+      For r = 2 To last
+          t = Trim(ws.Cells(r, 3).Value)
+          url = ws.Cells(r, 4).Value
+          Set rng = ActiveDocument.Content
+          With rng.Find
+              .ClearFormatting
+              .Text = t
+              .MatchCase = True
+              .MatchWildcards = False
+              .Forward = True
+              .Wrap = 0
+          End With
+          If rng.Find.Execute Then
+              On Error Resume Next
+              Do While rng.Hyperlinks.Count > 0
+                  rng.Hyperlinks(1).Delete
+                  If Err.Number <> 0 Then Err.Clear: Exit Do
+              Loop
+              Err.Clear
+              ActiveDocument.Hyperlinks.Add Anchor:=rng, Address:=url
+              If Err.Number = 0 Then n = n + 1 Else missed = missed & ws.Cells(r, 1).Value & ": " & t & vbLf
+              Err.Clear
+              On Error GoTo 0
+          Else
+              missed = missed & ws.Cells(r, 1).Value & ": " & t & vbLf
           End If
       Next
       wb.Close False: xl.Quit
-      MsgBox n & " links restored"
+      MsgBox n & " / " & (last - 1) & " links restored" & vbLf & vbLf & "Not restored:" & vbLf & missed
   End Sub
